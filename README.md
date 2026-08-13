@@ -1,113 +1,172 @@
-# dsh-memory — DeepSeek Harness 跨会话持久记忆插件
+# dsh-memory
 
-Persistent Context Across Sessions for Every Agent。
+**Persistent context across sessions for every agent.**
 
-灵感来自 [claude-mem](https://github.com/thedotmack/claude-mem) 的核心循环：
-**捕获会话活动 → LLM 压缩为语义记忆 → 新会话自动注入相关上下文**。
-它按照 DeepSeek Harness 的 Cordis 插件规范从零实现，与 DSH 的会话事件系统、
-agent 生命周期瀑布和 LLM 服务原生集成，不依赖任何外部进程或数据库服务。
+[English](README.md) | [中文](README.zh.md)
 
-## 工作方式
+A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin
+(Cordis) that gives every agent long-term memory: it watches each session's
+activity, distills it into durable semantic memories with the LLM, stores them
+per project, and injects the relevant ones into future sessions automatically.
 
-1. **捕获** — 监听每个会话的持久化事件流（session/event）：
-   - 人类直接提示（user/message，仅 source.kind === 'user'，插件注入的上下文不会被二次记忆）
-   - 模型回复摘要（assistant/message，截断）
-   - 工具调用及结果（tool/call + tool/result，按 callId 配对，含失败标记）
-2. **压缩** — 每个 turn 结束时（或缓冲达到阈值时），把缓冲的观测
-   发给 LLM（复用 ctx.llm.stream），要求输出 JSON 数组
-   [{text, tags}] 形状。压缩请求使用 agent 默认模型路由，
-   也可用配置显式指定 provider/model。所有失败只记日志，绝不影响 agent 循环。
-3. **存储** — 每个项目一个 JSONL 文件（DSH_HOME/memory/<项目>-<hash>.jsonl），
-   每行一条记忆，含 id、文本、标签、时间、来源会话。索引常驻内存，读取同步，
-   追加写串行化；损坏行跳过而不报错。
-4. **注入** — agent/pre-step 瀑布中，在首个 step 以及每 N 个 turn，
-   把「最近记忆 + 与当前提示关键词相关的记忆」渲染进 system-reminder 帧，
-   以带类型来源（source.kind === 'memory', form: 'recall'）的持久化
-   user 消息折入 step 批次，紧跟在直接提示之后。字节预算受限，
-   同一载荷不会在可见表面重复注入。
-5. **工具** — memory_search / memory_save / memory_list 三个模型可调用工具，
-   让 agent 能显式查询和写入同一份记忆库（对应 claude-mem 的 MCP 搜索工具）。
+Inspired by the core loop of [claude-mem](https://github.com/thedotmack/claude-mem)
+— **capture session activity → compress it with the LLM → inject relevant
+context into new sessions** — but implemented from scratch on DeepSeek
+Harness primitives: native session events, the agent lifecycle waterfall, and
+the built-in LLM service. No external processes, no database servers.
 
-## 安装
+![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-0.1.0-blue)
 
-本插件打包产物 dist/index.js 完全自包含（仅依赖 Node 内建模块），
-通过 DSH 的组合补丁挂载。把下面一行加进你的 profile 补丁文件：
+## Why
 
-    - insert:
-        - id: memory
-          name: /path/to/dsh-memory/dist/index.js
+- Every session starts cold. dsh-memory closes the loop: what one session
+  learned — decisions and their reasons, user preferences, codebase facts,
+  solved problems — is automatically recalled by the next one.
+- Zero infrastructure: one JSONL file per project under `$DSH_HOME/memory`,
+  an in-memory index, and the LLM you already have. Nothing to install beyond
+  the plugin itself.
+- Model-callable tools (`memory_search` / `memory_save` / `memory_list`) let
+  agents explicitly query and write the same memory store.
 
-- 仅对当前机器上的 web profile：编辑 DSH_HOME/profiles/web/cordis.patch.yml
-- 对全部 profile：编辑 DSH_HOME/cordis.patch.yml
+## How it works
 
-然后重启 DSH host。新会话的第一条回复前会自动出现记忆上下文；会话结束后
-（turn/end，自然完成或缓冲满阈值）后台完成压缩，下次会话即可见。
+1. **Capture** — subscribes to each session's persisted event stream
+   (`session/event`):
+   - direct human prompts (`user/message`, only `source.kind === 'user'`, so
+     plugin-injected context is never re-memorized),
+   - assistant reply summaries (`assistant/message`, truncated),
+   - tool calls and their results (`tool/call` + `tool/result`, paired by
+     `callId`, with failure flags).
+2. **Compress** — at the end of each turn (or when the buffer reaches its
+   threshold), the buffered observations are sent to the LLM (reusing
+   `ctx.llm.stream`), asking for a JSON array of `[{text, tags}]`. The request
+   routes through the agent's default model, or an explicitly configured
+   provider/model. Every failure is logged and silently dropped — compression
+   never blocks or breaks the agent loop.
+3. **Store** — one JSONL file per project
+   (`$DSH_HOME/memory/<project>-<sha1-8>.jsonl`), one memory per line with id,
+   text, tags, timestamp, and source session. The index lives in memory
+   (synchronous reads), appends are serialized, and corrupted lines are
+   skipped without errors.
+4. **Inject** — in the `agent/pre-step` waterfall, on the first step and every
+   N turns, the most recent memories plus the memories relevant to the current
+   prompt's keywords are rendered into a `system-reminder` frame and folded
+   into the step batch as a persisted user message with
+   `source.kind === 'memory'`, form `recall`, right after the direct prompt.
+   Byte-budgeted; the same payload is never injected twice into the visible
+   surface.
+5. **Tools** — `memory_search`, `memory_save`, and `memory_list` are exposed
+   as model-callable tools so agents can explicitly query and write the same
+   memory store (the equivalent of claude-mem's MCP search tool).
 
-注意：长驻 host（web GUI 等）中压缩异步完成、绝对可靠；一次性 headless CLI
-在退出时只给压缩最多约 4 秒的收尾窗口（受 CLI 5 秒优雅停机限制），
-若压缩请求超时未归，该批观测会丢弃。显式 memory_save 不受影响。
+## Installation
 
-## 配置
+Requirements: a running DeepSeek Harness installation. Building from source
+requires Node.js ≥ 20.
 
-所有字段都有默认值，config 块可以完全省略：
+The published bundle `dist/index.js` is self-contained: it uses only Node
+built-ins plus a bare side-effect import of `@deepseek-ai/cordis`, a peer
+dependency that every DSH installation already provides. The bundle is
+committed to this repository, so no build step is needed to install.
 
-| 字段 | 默认 | 说明 |
+1. Clone the repository (or download the source of the latest tag):
+   ```sh
+   git clone https://github.com/vpromise/dsh-memory
+   ```
+2. Add one entry to your profile patch file:
+   ```yaml
+   - insert:
+       - id: memory
+         name: /path/to/dsh-memory/dist/index.js
+   ```
+   - web profile on this machine: `$DSH_HOME/profiles/web/cordis.patch.yml`
+   - all profiles: `$DSH_HOME/cordis.patch.yml`
+3. Restart the DSH host. Memory context appears before the first reply of a
+   new session; when a session ends (`turn/end` — natural completion or a full
+   buffer), the background compression runs and the memories are visible to
+   the next session.
+
+One-shot headless CLI note: a long-running host (the web GUI, etc.) compresses
+reliably in the background. A one-shot headless CLI only gets about 4 seconds
+of drain at exit (bounded by the CLI's 5-second graceful shutdown), so an
+in-flight compression request that has not returned by then is dropped.
+Explicit `memory_save` calls are unaffected — they persist synchronously.
+
+## Configuration
+
+All fields have defaults; the config block can be omitted entirely.
+
+| Field | Default | Meaning |
 |---|---|---|
-| enabled | true | 总开关 |
-| autoCapture | true | 捕获会话事件 |
-| autoCompress | true | 用 LLM 压缩缓冲观测 |
-| autoInject | true | 向新/继续会话注入记忆 |
-| maxInjectedBytes | 4096 | 单次注入上下文的最大字节数 |
-| maxRecentMemories | 6 | 优先注入的最近记忆条数 |
-| maxRelevantMemories | 4 | 按关键词相关性追加的条数 |
-| refreshEveryTurns | 6 | 同一会话中每隔多少 turn 重新注入 |
-| compressAfterItems | 5 | 缓冲多少条观测触发压缩 |
-| maxCompressInputBytes | 24000 | 单次压缩输入的上限 |
-| maxObservationChars | 3000 | 单条观测的字符上限 |
-| maxMemoryChars | 800 | 单条存储记忆的字符上限 |
-| maxOutputTokens | 1024 | 压缩请求输出 token 上限 |
-| timeoutMs | 60000 | 压缩请求超时 |
-| provider / model | 空 | 压缩路由；为空时用 agent 默认模型 |
-| storageDir | 空 | 记忆目录；为空时用 DSH_HOME/memory |
+| `enabled` | `true` | master switch |
+| `autoCapture` | `true` | capture session events |
+| `autoCompress` | `true` | compress buffered observations with the LLM |
+| `autoInject` | `true` | inject memories into new/continued sessions |
+| `maxInjectedBytes` | `4096` | max bytes of context injected at once |
+| `maxRecentMemories` | `6` | recent memories injected first |
+| `maxRelevantMemories` | `4` | additional memories matched by keyword relevance |
+| `refreshEveryTurns` | `6` | re-inject every N turns within the same session |
+| `compressAfterItems` | `5` | buffer size that triggers compression |
+| `maxCompressInputBytes` | `24000` | upper bound of one compression input |
+| `maxObservationChars` | `3000` | per-observation character cap |
+| `maxMemoryChars` | `800` | per-memory character cap |
+| `maxOutputTokens` | `1024` | compression output token cap |
+| `timeoutMs` | `60000` | compression request timeout |
+| `provider` / `model` | empty | compression route; defaults to the agent's model |
+| `storageDir` | empty | memory directory; defaults to `$DSH_HOME/memory` |
 
-## 存储
+## Storage
 
-- 项目根通过 .git / .hg / .svn / pnpm-workspace.yaml 标记向上探测。
-- 每个项目一个 JSONL 文件：DSH_HOME/memory/<basename>-<sha1-8>.jsonl；
-  无项目根目录的会话写入 global.jsonl。
-- 文件可直接查看/编辑；删除某行后重启即生效。
+- The project root is detected by walking up for `.git`, `.hg`, `.svn`, or
+  `pnpm-workspace.yaml`.
+- One JSONL file per project:
+  `$DSH_HOME/memory/<basename>-<sha1-8>.jsonl`; sessions without a project
+  root write to `global.jsonl`.
+- Files are plain JSONL — view and edit them directly; delete a line and
+  restart to make it disappear.
 
-## 开发
+## Development
 
-    pnpm install        # 依赖（含 tsdown/vitest/typescript）
-    pnpm test           # 46 个单元 + 集成测试
-    pnpm typecheck      # tsc --noEmit
-    pnpm build          # 产出 dist/index.js（自包含 ESM）
+```sh
+pnpm install        # dev deps (tsdown / vitest / typescript)
+pnpm test           # 46 unit + integration tests
+pnpm typecheck      # tsc --noEmit
+pnpm build          # emits dist/index.js (self-contained ESM)
+```
 
-- 类型解析：tsconfig.json 将 @deepseek-ai/* 映射到本机 DSH checkout 的
-  已构建 lib 类型；vitest 用 vitest.config.ts 的 alias 映射到 checkout 源码。
-- 集成测试用 mock LLM 适配器驱动完整循环：捕获 → 压缩 → 落盘 → 注入 → 去重 →
-  工具读写，并验证 llm/tools 服务缺失时的优雅降级。
-- tests/dist.spec.ts 校验打包产物满足 loader 契约（name / inject / Config / apply）。
-- 真实 loader 冒烟：smoke/ 目录用 checkout 编译好的 cordis + loader 实际
-  import 一次 dist；需设 DSH_CHECKOUT 指向 checkout 根目录，在 smoke/ 下运行
-  `DSH_CHECKOUT=/path/to/deepseek-harness node smoke.mjs`。
-- 真实 LLM 压缩 e2e：同样设好 DSH_CHECKOUT 后在仓库根运行
-  `node e2e/compress-live.mjs`（走 deepseek-v4-flash 真实调用）；凭据通过
-  `DEEPSEEK_API_KEY` 环境变量或 `DSH_CREDENTIALS` 指向的 .credentials.yaml 提供。
+- Type resolution: `tsconfig.json` maps `@deepseek-ai/*` to the built `lib`
+  types of your local DeepSeek Harness checkout; vitest aliases to the
+  checkout sources via `vitest.config.ts`.
+- Integration tests drive the full loop — capture → compress → persist →
+  inject → dedupe → tool read/write — against a mock LLM adapter, and verify
+  graceful degradation when the `llm`/`tools` services are missing.
+- `tests/dist.spec.ts` checks the bundle against the loader contract
+  (`name` / `inject` / `Config` / `apply`).
+- Real loader smoke test: with `DSH_CHECKOUT` pointing at a compiled checkout,
+  run from `smoke/`:
+  ```sh
+  DSH_CHECKOUT=/path/to/deepseek-harness node smoke.mjs
+  ```
+- Real-LLM e2e: from the repo root, a real `deepseek-v4-flash` call through
+  the plugin's compression pipeline. Credentials come from `DEEPSEEK_API_KEY`
+  or `DSH_CREDENTIALS` pointing at a `.credentials.yaml`:
+  ```sh
+  DSH_CHECKOUT=/path/to/deepseek-harness node e2e/compress-live.mjs
+  ```
 
-## 与 claude-mem 的对照
+## How it compares to claude-mem
 
 | claude-mem | dsh-memory |
 |---|---|
-| 5 个生命周期 Hook 脚本 | session/event + agent/pre-step 原生事件 |
-| 独立 Bun worker + HTTP API | 进程内 Cordis 插件，零外部进程 |
-| SQLite + FTS5 + Chroma 向量库 | 每项目 JSONL + 内存索引 + 词元重叠打分 |
-| Stop hook 触发压缩 | turn/end 触发，串行尾部去重 |
-| SessionStart hook 注入 | agent/pre-step 瀑布折入，带 recall 上下文形式 |
-| MCP 搜索工具 | memory_search / memory_save / memory_list |
-| 项目级 worker 数据 | 每项目独立 JSONL 文件 |
+| 5 lifecycle hook scripts | native `session/event` + `agent/pre-step` events |
+| standalone Bun worker + HTTP API | in-process Cordis plugin, zero external processes |
+| SQLite + FTS5 + Chroma vector store | per-project JSONL + in-memory index + token-overlap scoring |
+| Stop hook triggers compression | `turn/end` triggers compression, serialized tail dedupe |
+| SessionStart hook injection | folded into the `agent/pre-step` waterfall with a `recall` context form |
+| MCP search tool | `memory_search` / `memory_save` / `memory_list` |
+| per-project worker data | per-project JSONL file |
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).
