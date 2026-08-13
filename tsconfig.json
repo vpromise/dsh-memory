@@ -1,0 +1,34 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2024"],
+    "types": ["node"],
+    "strict": true,
+    "skipLibCheck": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "baseUrl": ".",
+    "paths": {
+      "@deepseek-ai/cordis": ["/Users/vpromisex/Documents/Codex/2026-08-13/bh-w/work/deepseek-harness/vendor/cordis"],
+      "@deepseek-ai/cosmokit": ["/Users/vpromisex/Documents/Codex/2026-08-13/bh-w/work/deepseek-harness/vendor/cosmokit"],
+      "@deepseek-ai/schemastery": ["/Users/vpromisex/Documents/Codex/2026-08-13/bh-w/work/deepseek-harness/vendor/schemastery"],
+      "@deepseek-ai/dsh-llm": ["/Users/vpromisex/Documents/Codex/2026-08-13/bh-w/work/deepseek-harness/packages/llm/llm"],
+      "@deepseek-ai/dsh-tools": ["/Users/vpromisex/Documents/Codex/2026-08-13/bh-w/work/deepseek-harness/packages/core/tools"],
+      "@deepseek-ai/dsh-agent": ["/Users/vpromisex/Documents/Codex/2026-08-13/bh-w/work/deepseek-harness/packages/core/agent"],
+      "@deepseek-ai/dsh-session": ["/Users/vpromisex/Documents/Codex/2026-08-13/bh-w/work/deepseek-harness/packages/core/session"],
+      "@deepseek-ai/dsh-session/types": ["/Users/vpromisex/Documents/Codex/2026-08-13/bh-w/work/deepseek-harness/packages/core/session"],
+      "@deepseek-ai/dsh-home-paths": ["/Users/vpromisex/Documents/Codex/2026-08-13/bh-w/work/deepseek-harness/packages/util/home-paths"],
+      "@deepseek-ai/dsh-timeout": ["/Users/vpromisex/Documents/Codex/2026-08-13/bh-w/work/deepseek-harness/packages/util/timeout"],
+      "@deepseek-ai/dsh-agent-default-model": ["/Users/vpromisex/Documents/Codex/2026-08-13/bh-w/work/deepseek-harness/packages/core/agent-default-model"]
+    }
+  },
+  "include": ["src", "tests", "tsdown.config.ts", "vitest.config.ts"],
+  "exclude": ["tests/dist.spec.ts"]
+}

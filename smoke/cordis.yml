@@ -1,0 +1,4 @@
+- id: memory
+  name: ../dist/index.js
+  config:
+    storageDir: ./storage

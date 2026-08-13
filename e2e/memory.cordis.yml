@@ -1,0 +1,7 @@
+# dsh-memory e2e overlay: mounts the built plugin over a private home.
+# Local dev fixture — point `name` at this checkout's dist before use.
+- insert:
+    - id: memory
+      name: /path/to/dsh-memory/dist/index.js
+      config:
+        storageDir: /tmp/dsh-memory-e2e-home/memory
